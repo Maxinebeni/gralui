@@ -185,7 +185,7 @@ function MilestonesTab({
     if (current?.code === code) return overdue > 0 ? "late" : "current";
     return renewal.notNeeded?.includes(code) ? "not-needed" : "upcoming";
   };
-  const { canSkipSteps, canRestart } = renewalCompliancePermissions(user);
+  const { canSkipSteps, canRestart } = renewalCompliancePermissions(user, renewal.backend?.availableActions);
   const [panel, setPanel] = useState<"steps" | "restart" | null>(null);
   const open = !!current;
 

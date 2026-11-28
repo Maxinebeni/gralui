@@ -41,9 +41,9 @@ const STATUS: Record<InstalmentStatus, { label: string; tone: "success" | "warni
   OVERDUE: { label: "Overdue", tone: "danger" },
 };
 
-export function PolicyPaymentsCard({ period }: { period: PeriodRef }) {
+export function PolicyPaymentsCard({ period, onPaid }: { period: PeriodRef; /** After a payment, so the policy's amount paid and balance refresh. */ onPaid?: () => void }) {
   const { user } = useCurrentUser();
-  const { canRecordPayments } = paymentPermissions(user);
+  const { canSetInstalments, canRecordPayments } = paymentPermissions(user);
   const [plan, setPlan] = useState<PaymentPlan | null | undefined>(undefined);
   const [unavailable, setUnavailable] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -112,7 +112,7 @@ export function PolicyPaymentsCard({ period }: { period: PeriodRef }) {
             <div>
               <div className="flex items-center justify-between gap-3">
                 <h3 className="text-sm font-semibold">Instalments</h3>
-                {canRecordPayments && mode === "view" && period.totalPremium ? (
+                {canSetInstalments && mode === "view" && period.totalPremium ? (
                   <OutlineButton onClick={() => setMode("plan")}>Change instalments</OutlineButton>
                 ) : null}
               </div>
@@ -120,6 +120,7 @@ export function PolicyPaymentsCard({ period }: { period: PeriodRef }) {
                 <InstalmentForm
                   period={period}
                   current={plan}
+                  currency={plan.currency}
                   onCancel={() => setMode("view")}
                   onSaved={(p) => {
                     setPlan(p);
@@ -175,10 +176,12 @@ export function PolicyPaymentsCard({ period }: { period: PeriodRef }) {
                   instalments={lines.filter((l) => l.status !== "PAID").map((l) => ({ number: l.number, label: `${l.number} of ${lines.length} · due ${formatDate(l.dueDate)}` }))}
                   owed={totals.owed}
                   userName={user.name}
+                  currency={plan.currency}
                   onCancel={() => setMode("view")}
                   onSaved={(p) => {
                     setPlan(p);
                     setMode("view");
+                    onPaid?.();
                   }}
                 />
               ) : null}
@@ -227,6 +230,7 @@ function PaymentForm({
   instalments,
   owed,
   userName,
+  currency,
   onCancel,
   onSaved,
 }: {
@@ -234,6 +238,7 @@ function PaymentForm({
   instalments: { number: number; label: string }[];
   owed: number;
   userName: string;
+  currency?: string | null;
   onCancel: () => void;
   onSaved: (plan: PaymentPlan) => void;
 }) {
@@ -268,6 +273,7 @@ function PaymentForm({
         period,
         { amount: value, paidOn, method: method as PaymentMethod, reference, instalmentNumber: instalment ? Number(instalment) : undefined, receipt: receipt! },
         userName,
+        currency,
       );
       toast.success("Payment recorded.");
       onSaved(plan);
@@ -349,11 +355,13 @@ function PaymentForm({
 function InstalmentForm({
   period,
   current,
+  currency,
   onCancel,
   onSaved,
 }: {
   period: PeriodRef;
   current: PaymentPlan;
+  currency?: string | null;
   onCancel: () => void;
   onSaved: (plan: PaymentPlan) => void;
 }) {
@@ -392,6 +400,7 @@ function InstalmentForm({
         period,
         rows.map((r) => ({ dueDate: r.dueDate, amount: parseAmount(r.amount) })),
         reason,
+        currency,
       );
       toast.success("Instalments saved.");
       onSaved(plan);

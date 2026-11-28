@@ -38,6 +38,7 @@ export function PolicyDetailView({ policyId, policyUuid }: { policyId: string; p
   const canSeeRenewals = canAccessPath(user, "/renewals");
   const [detail, setDetail] = useState<PolicyDetail | null | undefined>(undefined);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -53,7 +54,7 @@ export function PolicyDetailView({ policyId, policyUuid }: { policyId: string; p
     return () => {
       cancelled = true;
     };
-  }, [policyId, policyUuid]);
+  }, [policyId, policyUuid, reload]);
 
   if (detail === undefined) return <PageLoader label="Loading policy" />;
   if (detail === null) {
@@ -133,6 +134,7 @@ export function PolicyDetailView({ policyId, policyUuid }: { policyId: string; p
               startDate: current.from || undefined,
               amountPaid: f.amountPaid,
             }}
+            onPaid={() => setReload((n) => n + 1)}
           />
 
           <FloatCard className="overflow-hidden" delay={180}>

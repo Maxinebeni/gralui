@@ -1975,10 +1975,11 @@ export async function completeRenewalMilestone(
 }
 
 /* ------------- Skipping renewal steps and restarting (Risk and Compliance Manager) ------------- */
-// Proposed to the backend team (docs/backend-requests-pilot.md):
+// Backend renewals:
 //   PUT  /api/v1/renewals/{id}/not-needed  { commandId, expectedVersion, reason, milestoneCodes: [server codes] }
-//   POST /api/v1/renewals/{id}/restart     { commandId, expectedVersion, reason }
+//   POST /api/v1/renewals/{id}/restart     { commandId, expectedVersion, reason }  (only before placement)
 // A step marked not needed is recorded as SKIPPED when the renewal reaches it.
+// The renewal view offers SET_NOT_NEEDED and RESTART in availableActions.
 
 const SERVER_RENEWAL_CODE = Object.fromEntries(Object.entries(RENEWAL_CODE).map(([server, screen]) => [screen, server])) as Record<RenewalMilestoneCode, string>;
 
@@ -1996,11 +1997,9 @@ function skipAhead(c: RenewalCase, by: string, reason: string): RenewalCase {
   return { ...c, completed };
 }
 
-async function sendRenewalCompliance(c: RenewalCase, path: string, method: "PUT" | "POST", body: Record<string, unknown>, missing: string) {
+async function sendRenewalCompliance(c: RenewalCase, path: string, method: "PUT" | "POST", body: Record<string, unknown>) {
   const backend = c.backend!;
-  const res = await apiFetch(`/api/v1/renewals/${backend.id}/${path}`, { method, body: JSON.stringify(body) });
-  if (res.status === 404 || res.status === 405 || res.status === 501) throw new Error(missing);
-  if (!res.ok) throw new Error(await policyProblem(res, "Could not save this change to the renewal."));
+  await sendOnboarding<RenewalView>(method, `/api/v1/renewals/${backend.id}/${path}`, body, "Could not save this change to the renewal.");
   RENEWAL_POLICIES.delete(backend.policyUuid);
   return getBackendRenewal(backend.id);
 }
@@ -2015,7 +2014,6 @@ export async function setRenewalStepsNotNeeded(c: RenewalCase, codes: RenewalMil
       "not-needed",
       "PUT",
       { ...commandEnvelope(c.backend.version, reason.trim()), milestoneCodes: notNeeded.map((code) => SERVER_RENEWAL_CODE[code]) },
-      "Skipping steps is not on the live system yet.",
     );
   }
   return saveRenewal(skipAhead({ ...findRenewal(c.id), notNeeded }, by, reason.trim()));
@@ -2024,7 +2022,7 @@ export async function setRenewalStepsNotNeeded(c: RenewalCase, codes: RenewalMil
 /** Starts the renewal again from the first step. Quotes are kept; the recommendation and acceptance are cleared. */
 export async function restartRenewal(c: RenewalCase, reason: string): Promise<RenewalCase> {
   if (c.backend) {
-    return sendRenewalCompliance(c, "restart", "POST", commandEnvelope(c.backend.version, reason.trim()), "Restarting a renewal is not on the live system yet.");
+    return sendRenewalCompliance(c, "restart", "POST", commandEnvelope(c.backend.version, reason.trim()));
   }
   const found = findRenewal(c.id);
   return saveRenewal({
@@ -3998,6 +3996,8 @@ const ONBOARDING_MESSAGES: Record<string, string> = {
   CLOSE_POLICY_TRACKS_FIRST: "Close the lead's open policy tracks first.",
   INVALID_STAGE: "This action is not allowed at the current step.",
   INVALID_STATE: "This action is not allowed in the current state.",
+  INVALID_MILESTONE: "One of these steps cannot be marked not needed. The last step always stays.",
+  MILESTONE_ALREADY_FINISHED: "One of these steps is already done. Refresh and choose again.",
   NO_ELIGIBLE_KYC_REVIEWER: "Ask the CRM Manager or MD to assign an active compliance reviewer before submission.",
   APPROVER_INELIGIBLE: "Only the assigned compliance reviewer can perform this action. Refresh to check the current assignment.",
   DUPLICATE_REVIEW_REQUIRED: "Review the current matching clients before creating this prospect.",
@@ -5653,7 +5653,7 @@ function requireOpen(c: Claim) {
 type ClaimView = {
   id: string;
   reference: string;
-  /** Proposed: the insurer's reimbursement number for Life and Medical claims. */
+  /** The insurer's reimbursement number for Life and Medical claims. */
   reimbursementNumber?: string | null;
   clientId: string;
   policyPeriodId: string;

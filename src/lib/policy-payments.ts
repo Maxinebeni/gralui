@@ -1,13 +1,12 @@
 // Premium payments on a policy's cover period: the instalment plan, each
 // payment with its method, reference number and receipt, and what is still owed.
 //
-// Demo mode keeps everything in memory. On the live system it uses the routes
-// proposed to the backend team (docs/backend-requests-pilot.md):
-//   GET  /api/v1/policy-periods/{periodId}/payments      -> PaymentPlanView
-//   PUT  /api/v1/policy-periods/{periodId}/instalments    { instalments: [{ dueDate, amount }], reason }
+// Demo mode keeps everything in memory. On the live system:
+//   GET  /api/v1/policy-periods/{periodId}/payments      -> { periodId, currency, instalments, payments }
+//   PUT  /api/v1/policy-periods/{periodId}/instalments    { instalments: [{ dueDate, amount }], currency, reason }
 //   POST /api/v1/policy-periods/{periodId}/payments       { amount, currency, paidOn, method, reference,
 //                                                            instalmentNumber?, receiptDocumentId, receiptDocumentVersion }
-// Until those exist the server answers 404, and the screen says payments are not on the live system yet.
+// Each answers with the period's full payments view. Recording a payment also adds to the period's amount paid.
 
 import { MOCK_AUTH, apiFetch, uploadDocument } from "./api";
 import { todayIso } from "./renewals";
@@ -37,7 +36,7 @@ export type PolicyPayment = {
   recordedAt: string;
 };
 
-export type PaymentPlan = { instalments: Instalment[]; payments: PolicyPayment[] };
+export type PaymentPlan = { instalments: Instalment[]; payments: PolicyPayment[]; /** The period's currency, from the server. */ currency?: string | null };
 
 export type InstalmentStatus = "PAID" | "PART_PAID" | "DUE" | "OVERDUE";
 export type InstalmentLine = Instalment & { paid: number; status: InstalmentStatus };
@@ -79,26 +78,52 @@ function demoPlan(ref: PeriodRef): PaymentPlan {
   return plan;
 }
 
-const unavailable = (status: number) => status === 404 || status === 405 || status === 501;
+/** What the server's error codes mean, in words people use. */
+const PAYMENT_MESSAGES: Record<string, string> = {
+  INVALID_INSTALMENTS: "The instalments must add up to the policy's total premium, each with a due date and an amount.",
+  POLICY_FINANCIAL_TERMS_REQUIRED: "Record the policy's premium first (Edit policy in the client file).",
+  PAYMENT_CURRENCY_MISMATCH: "The payment's currency does not match the policy's.",
+  INVALID_PAYMENT: "Check the amount, date, payment method and reference number.",
+  INVALID_INSTALMENT: "That instalment no longer exists. Refresh and choose again.",
+  INVALID_RECEIPT_DOCUMENT: "The receipt could not be used. Upload it again as a PDF or image.",
+  STALE_POLICY_FINANCIAL_VERSION: "Someone else changed this policy's figures. Refresh and try again.",
+  POLICY_PERIOD_NOT_FOUND: "This cover period could not be found.",
+  POLICY_NOT_FOUND: "This policy could not be found.",
+};
 
 async function problem(res: Response, fallback: string) {
+  if (res.status === 401) return "Your session has ended. Please sign in again.";
+  if (res.status === 403) return "You do not have permission to do this.";
+  let body: { code?: string; fields?: string[]; correlationId?: string } = {};
   try {
-    const body = (await res.json()) as { detail?: string; title?: string };
-    return body.detail || body.title || fallback;
+    body = (await res.json()) as typeof body;
   } catch {
-    return fallback;
+    /* no body */
   }
+  if (res.status >= 500) return `Something went wrong on the server.${body.correlationId ? ` Reference ${body.correlationId}.` : ""}`;
+  if (body.code && PAYMENT_MESSAGES[body.code]) return PAYMENT_MESSAGES[body.code]!;
+  if (body.fields?.length) return `Please check these fields: ${body.fields.join(", ")}.`;
+  return fallback;
+}
+
+/** The server's view, with amounts as numbers. */
+function toPlan(v: PaymentPlan): PaymentPlan {
+  return {
+    currency: v.currency ?? null,
+    instalments: (v.instalments ?? []).map((i) => ({ number: i.number, dueDate: i.dueDate, amount: Number(i.amount) })),
+    payments: (v.payments ?? []).map((p) => ({ ...p, amount: Number(p.amount), instalmentNumber: p.instalmentNumber ?? undefined })),
+  };
 }
 
 export async function getPayments(ref: PeriodRef): Promise<PaymentsState> {
   if (MOCK_AUTH || !ref.periodId) return MOCK_AUTH ? { available: true, plan: structuredClone(demoPlan(ref)) } : { available: false };
   const res = await apiFetch(`/api/v1/policy-periods/${ref.periodId}/payments`);
-  if (unavailable(res.status) || res.status === 403) return { available: false };
+  if (res.status === 403) return { available: false };
   if (!res.ok) throw new Error(await problem(res, "Could not load the payments."));
-  return { available: true, plan: (await res.json()) as PaymentPlan };
+  return { available: true, plan: toPlan((await res.json()) as PaymentPlan) };
 }
 
-export async function setInstalments(ref: PeriodRef, instalments: Omit<Instalment, "number">[], reason: string): Promise<PaymentPlan> {
+export async function setInstalments(ref: PeriodRef, instalments: Omit<Instalment, "number">[], reason: string, currency?: string | null): Promise<PaymentPlan> {
   const numbered = [...instalments].sort((a, b) => a.dueDate.localeCompare(b.dueDate)).map((x, i) => ({ ...x, number: i + 1 }));
   if (MOCK_AUTH) {
     const plan = demoPlan(ref);
@@ -107,17 +132,17 @@ export async function setInstalments(ref: PeriodRef, instalments: Omit<Instalmen
   }
   const res = await apiFetch(`/api/v1/policy-periods/${ref.periodId}/instalments`, {
     method: "PUT",
-    body: JSON.stringify({ instalments: numbered.map(({ dueDate, amount }) => ({ dueDate, amount })), currency: "RWF", reason: reason.trim() }),
+    body: JSON.stringify({ instalments: numbered.map(({ dueDate, amount }) => ({ dueDate, amount })), currency: currency || "RWF", reason: reason.trim() }),
   });
-  if (unavailable(res.status)) throw new Error("Instalments are not on the live system yet.");
   if (!res.ok) throw new Error(await problem(res, "Could not save the instalments."));
-  return (await res.json()) as PaymentPlan;
+  return toPlan((await res.json()) as PaymentPlan);
 }
 
 export async function recordPayment(
   ref: PeriodRef,
   input: { amount: number; paidOn: string; method: PaymentMethod; reference: string; instalmentNumber?: number; receipt: File },
   by: string,
+  currency?: string | null,
 ): Promise<PaymentPlan> {
   if (MOCK_AUTH) {
     const plan = demoPlan(ref);
@@ -143,7 +168,7 @@ export async function recordPayment(
     method: "POST",
     body: JSON.stringify({
       amount: input.amount,
-      currency: "RWF",
+      currency: currency || "RWF",
       paidOn: input.paidOn,
       method: input.method,
       reference: input.reference.trim(),
@@ -152,9 +177,8 @@ export async function recordPayment(
       receiptDocumentVersion: doc.version,
     }),
   });
-  if (unavailable(res.status)) throw new Error("Payments are not on the live system yet. The receipt was saved with the policy documents.");
-  if (!res.ok) throw new Error(await problem(res, "Could not record the payment."));
-  return (await res.json()) as PaymentPlan;
+  if (!res.ok) throw new Error(`${await problem(res, "Could not record the payment.")} The receipt was saved with the policy documents.`);
+  return toPlan((await res.json()) as PaymentPlan);
 }
 
 /**

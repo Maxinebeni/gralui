@@ -197,10 +197,13 @@ export function renewalPermissions(user: SessionUser) {
 /**
  * Skipping renewal steps that are not needed (often for individuals) and
  * restarting a renewal from the start. Decided by the Risk and Compliance
- * Manager. PROVISIONAL: proposed backend permissions RENEWAL_STEP_SKIP and
- * RENEWAL_RESTART (docs/backend-requests-pilot.md).
+ * Manager (backend permissions RENEWAL_STEP_SKIP and RENEWAL_RESTART).
  */
-export function renewalCompliancePermissions(user: SessionUser) {
+export function renewalCompliancePermissions(user: SessionUser, availableActions?: string[]) {
+  // On the live system the renewal itself says what is allowed now (restart only before placement).
+  if (availableActions) {
+    return { canSkipSteps: availableActions.includes("SET_NOT_NEEDED"), canRestart: availableActions.includes("RESTART") };
+  }
   if (usesBackendPermissions(user)) {
     return { canSkipSteps: hasPermission(user, "RENEWAL_STEP_SKIP"), canRestart: hasPermission(user, "RENEWAL_RESTART") };
   }
@@ -209,15 +212,15 @@ export function renewalCompliancePermissions(user: SessionUser) {
 }
 
 /**
- * Recording premium payments and instalment plans on a policy. PROVISIONAL:
- * proposed backend permission POLICY_PAYMENT_RECORD; until then anyone who may
- * change the policy figures may record payments.
+ * Premium payments on a policy. Backend: POLICY_FINANCIAL_UPDATE sets the
+ * instalments, POLICY_PAYMENT_RECORD records a payment.
  */
 export function paymentPermissions(user: SessionUser) {
   if (usesBackendPermissions(user)) {
-    return { canRecordPayments: hasPermission(user, "POLICY_PAYMENT_RECORD") || hasPermission(user, "POLICY_FINANCIAL_UPDATE") };
+    return { canSetInstalments: hasPermission(user, "POLICY_FINANCIAL_UPDATE"), canRecordPayments: hasPermission(user, "POLICY_PAYMENT_RECORD") };
   }
-  return { canRecordPayments: ["Accounts Executive", "GI Underwriting Manager", "Finance Director", "MD", "DMD"].includes(user.role) };
+  const allowed = ["Accounts Executive", "GI Underwriting Manager", "Finance Director", "MD", "DMD"].includes(user.role);
+  return { canSetInstalments: allowed, canRecordPayments: allowed };
 }
 
 /**

@@ -1,84 +1,78 @@
 # Backend requests from the pilot (28 Nov 2026)
 
-The GRAL team asked for these at the pilot. The frontend is built and works in
-demo mode. On the live system each screen waits for the routes below; until
-they exist it says the feature is not on the live system yet. All money is RWF.
+The GRAL team asked for these at the pilot. Christian added the backend side on
+28 Nov 2026 (backend PR #52, migration `pilot_policy_payments_and_claim_identifiers`),
+and the frontend now uses it. All money is in the policy's currency (RWF today).
 Commands use the usual `{ commandId, expectedVersion, reason }` envelope.
 
-## 1. Premium payments and instalments on a policy period
+## 1. Premium payments and instalments on a policy period: connected
 
 Screen: policy page, Payments card.
 
 ```
 GET  /api/v1/policy-periods/{periodId}/payments
-  -> { instalments: [{ number, dueDate, amount }],
+  -> { periodId, currency,
+       instalments: [{ number, dueDate, amount }],
        payments:    [{ id, paidOn, amount, method, reference, instalmentNumber?,
                        receipt: { fileName, documentId, version }, recordedBy, recordedAt }] }
 
-PUT  /api/v1/policy-periods/{periodId}/instalments
-  { instalments: [{ dueDate, amount }], currency: "RWF", reason }
+PUT  /api/v1/policy-periods/{periodId}/instalments      (POLICY_FINANCIAL_UPDATE)
+  { instalments: [{ dueDate, amount }], currency, reason }
   The amounts must add up to the period's total premium.
 
-POST /api/v1/policy-periods/{periodId}/payments
-  { amount, currency: "RWF", paidOn, method, reference, instalmentNumber?,
+POST /api/v1/policy-periods/{periodId}/payments         (POLICY_PAYMENT_RECORD)
+  { amount, currency, paidOn, method, reference, instalmentNumber?,
     receiptDocumentId, receiptDocumentVersion }
 ```
 
 - `method`: `BANK_TRANSFER`, `MOBILE_MONEY`, `CHEQUE`, `CARD` or `CASH`.
-- `reference` and the receipt are required.
 - The frontend first uploads the receipt to the policy with classification
   `CORRESPONDENCE` and purpose `PROOF_OF_PAYMENT`, then sends its id and version.
-- Recording a payment should update the period's `amountPaid`, so the balance,
-  the payment terms status and the outstanding report all agree.
-- Suggested permission: `POLICY_PAYMENT_RECORD`. Until it exists the frontend
-  also accepts `POLICY_FINANCIAL_UPDATE`.
+- Recording a payment adds to the period's `amountPaid`; the policy page reloads
+  its figures afterwards.
+- Error codes shown in plain words: `INVALID_INSTALMENTS`,
+  `POLICY_FINANCIAL_TERMS_REQUIRED`, `PAYMENT_CURRENCY_MISMATCH`, `INVALID_PAYMENT`,
+  `INVALID_INSTALMENT`, `INVALID_RECEIPT_DOCUMENT`, `STALE_POLICY_FINANCIAL_VERSION`.
 
-Already working with no backend change: invoices, contracts and receipts are
-uploaded to the policy with purposes `INVOICE`, `CONTRACT` and
-`PROOF_OF_PAYMENT`.
-
-## 2. Skipping renewal steps and restarting a renewal
+## 2. Skipping renewal steps and restarting a renewal: connected
 
 Screen: renewal case, Milestones tab. The Risk and Compliance Manager decides.
 
 ```
-PUT  /api/v1/renewals/{id}/not-needed
+PUT  /api/v1/renewals/{id}/not-needed     (RENEWAL_STEP_SKIP)
   { commandId, expectedVersion, reason, milestoneCodes: ["VISIT", "NOTICE", ...] }
   Replaces the set of steps not yet done that are not needed. COMPLETION cannot be skipped.
 
-POST /api/v1/renewals/{id}/restart
+POST /api/v1/renewals/{id}/restart        (RENEWAL_RESTART)
   { commandId, expectedVersion, reason }
-  All milestones back to not started. Quotes stay; recommendation and acceptance are cleared.
+  Only before placement. Quotes stay; the recommendation, approval and acceptance are cleared.
 ```
 
-- A milestone marked not needed comes back with status `NOT_NEEDED`.
-- When the renewal reaches it, it becomes `SKIPPED` (already read as finished).
-- Both routes return the renewal view, like the other renewal actions.
-- Suggested permissions: `RENEWAL_STEP_SKIP` and `RENEWAL_RESTART`, for
-  RISK_COMPLIANCE_MANAGER.
-- The pilot asked for this to be pre-set for every renewal of a kind (for
-  example individuals). A default per client type can come later; this covers
-  one case at a time.
+- A step marked not needed comes back as `NOT_NEEDED`, and as `SKIPPED` once the
+  renewal reaches it.
+- The buttons follow the renewal's `availableActions` (`SET_NOT_NEEDED`, `RESTART`),
+  so Restart is hidden after placement.
+- Still to come: a default set of steps per client type (for example individuals).
+  For now it is chosen one renewal at a time.
 
-## 3. Reimbursement number on Life and Medical claims
+## 3. Reimbursement number on Life and Medical claims: connected
 
-Screen: New claim form, for Medical and Life classes.
-
-- Add an optional `reimbursementNumber` (text, up to 60) to `POST /api/v1/claims`.
-- Return it on the claim view.
-- The frontend already sends it. Until the server stores it, it is kept only in
-  the browser that registered the claim.
+- `reimbursementNumber` (up to 60 characters) is sent on `POST /api/v1/claims`
+  and read back from the claim view.
 
 ## 4. Endorsement number
 
-No backend change needed. The policy edit form has an "Endorsement number"
-field. It is saved at the start of the change reason (for example
-`Endorsement END-02: two vehicles added`), so it shows in the policy history.
-A separate field on the policy movement would be better later.
+No backend change. It is saved at the start of the change reason (for example
+`Endorsement END-02: two vehicles added`). A separate field on the policy
+movement would be better later.
 
 ## 5. Reports
 
-No backend change needed. All business now has the period filter and premium
-share by Medical, Life and Non-life. The new Outstanding payments report uses
-each policy's total premium and amount paid. Every report downloads as Excel or
-CSV, and All business downloads the full policy list.
+No backend change. The period filter, the split by Medical, Life and Non-life, the
+Outstanding payments report and the Excel and CSV downloads all work from the
+policy data already returned.
+
+## Also in backend PR #52
+
+Renewal recommendations must now list the quotes compared (`comparedQuotes`).
+The frontend already sends them.
